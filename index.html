@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CyberRunner 2026 - God Tier Final Fix</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', monospace; color: #00f2ff; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+
+        /* UI Layer */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; }
+        #volume-control { position: absolute; bottom: 20px; right: 20px; pointer-events: auto; background: rgba(0,0,0,0.8); padding: 10px; border: 1px solid #00f2ff; }
+        
+        #hud { position: absolute; top: 20px; width: 100%; text-align: center; display: none; }
+        .bar-container { width: 220px; height: 10px; border: 1px solid #00f2ff; margin: 5px auto; overflow: hidden; background: rgba(0,0,0,0.5); }
+        #overheat-fill { width: 0%; height: 100%; background: #ff0066; box-shadow: 0 0 10px #ff0066; transition: width 0.1s; }
+        #shield-fill { width: 100%; height: 100%; background: #00f2ff; box-shadow: 0 0 10px #00f2ff; }
+
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 500; background: #000; }
+        #game-over-screen { display: none; background: rgba(255, 0, 102, 0.2); backdrop-filter: blur(10px); border: 4px solid #ff0066; z-index: 800; }
+        #skill-menu { display: none; background: rgba(0,0,0,0.95); z-index: 600; border: 2px solid #00f2ff; }
+        #countdown-overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 150px; color: #ff0066; display: none; z-index: 1000; text-shadow: 0 0 30px #ff0066; font-weight: bold; }
+
+        .btn { background: none; color: #00f2ff; border: 2px solid #00f2ff; padding: 15px 40px; font-size: 24px; cursor: pointer; margin-top: 20px; transition: 0.3s; pointer-events: auto; text-transform: uppercase; }
+        .btn:hover { background: #00f2ff; color: #000; box-shadow: 0 0 20px #00f2ff; }
+        
+        #skill-list { display: flex; gap: 20px; margin-top: 30px; }
+        .skill-card { border: 2px solid #00f2ff; padding: 20px; width: 200px; text-align: center; cursor: pointer; transition: 0.3s; pointer-events: auto; background: rgba(0, 242, 255, 0.05); }
+        .skill-card:hover { background: #00f2ff; color: #000; }
+    </style>
+</head>
+<body>
+    <audio id="bgm" src="Neon Drop Assault.mp3" loop></audio>
+
+    <div id="ui-layer">
+        <div id="volume-control">🔊 <input type="range" id="vol-slider" min="0" max="1" step="0.05" value="0.5"></div>
+        <div id="hud">
+            CORE_DATA: <span id="score-val">0</span> | SECTOR: <span id="lvl-val">1</span>
+            <div class="bar-container"><div id="overheat-fill"></div></div>
+            <div class="bar-container"><div id="shield-fill"></div></div>
+            <small>A-D: MOVE | SPACE: JUMP | S: SHOOT | W: SHIELD | SHIFT: SLOW-MO</small>
+        </div>
+    </div>
+
+    <div id="countdown-overlay">3</div>
+
+    <div id="screen-overlay" class="overlay">
+        <h1 style="font-size: 60px; text-shadow: 0 0 20px #00f2ff;">CYBERRUNNER 2026</h1>
+        <div class="btn" id="btn-init">>> INITIALIZE SYSTEM <<</div>
+    </div>
+
+    <div id="player-select" class="overlay" style="display: none;">
+        <h2>SELECT OPERATIVE</h2>
+        <div style="display: flex; gap: 30px;">
+            <div class="btn" id="sel-striker">STRIKER</div>
+            <div class="btn" id="sel-cyborg">CYBORG</div>
+        </div>
+    </div>
+
+    <div id="skill-menu" class="overlay">
+        <h2 style="color: #ff0066;">AUGMENTATION DETECTED</h2>
+        <div id="skill-list"></div>
+    </div>
+
+    <div id="game-over-screen" class="overlay">
+        <h1 style="color: #ff0066; font-size: 50px;">SYSTEM_CRASHED</h1>
+        <p>SCORE: <span id="final-score">0</span></p>
+        <div class="btn" onclick="location.reload()">>> REBOOT <<</div>
+    </div>
+
+    <script async src="https://unpkg.com/es-module-shims@1.6.3/dist/es-module-shims.js"></script>
+    <script type="importmap"> { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } } </script>
+    
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+
+        // --- 1. CONFIG & STATE ---
+        const LANES = [-10, 0, 10]; 
+        let currentLane = 1, score = 0, level = 1, gameSpeed = 0.5, timeScale = 1.0;
+        let isGameOver = false, isPaused = true, isJumping = false, isShieldActive = false;
+        let shieldEnergy = 100, shieldCooldown = false, overheat = 0;
+        let velocityY = 0, gravity = -0.015;
+
+        // Skill States
+        let hasMagnet = false, hasTripleShot = false, coolRate = 0.6;
+
+        const obstacles = [], coins = [], projectiles = [], laneLines = [];
+        let playerModel = null, animeMixer = null, shootAction = null, shieldMesh = null, clock = new THREE.Clock();
+        let audioCtx = null, analyser = null, dataArray = null, neonLight = null, bossModel = null, bossMode = false, bossHealth = 100;
+
+        // --- 2. SETUP SCENE ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020205);
+        scene.fog = new THREE.Fog(0x020205, 10, 100);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 8, 20); 
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+        sun.position.set(5, 15, 5);
+        scene.add(sun);
+
+        neonLight = new THREE.PointLight(0x00f2ff, 5, 80);
+        neonLight.position.set(0, 10, 0);
+        scene.add(neonLight);
+
+        const drawLanes = (color) => {
+            laneLines.forEach(l => scene.remove(l)); laneLines.length = 0;
+            const mat = new THREE.MeshBasicMaterial({ color: color });
+            LANES.forEach(x => {
+                const line = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 1000), mat);
+                line.rotation.x = -Math.PI / 2; line.position.set(x, 0.05, -450);
+                scene.add(line); laneLines.push(line);
+            });
+        };
+        drawLanes(0x00f2ff);
+
+        // --- 3. AUDIO & PERSISTENCE ---
+        const bgm = document.getElementById('bgm');
+        const volSlider = document.getElementById('vol-slider');
+        const savedVol = localStorage.getItem('cyberVolume') || 0.5;
+        bgm.volume = savedVol; volSlider.value = savedVol;
+        volSlider.oninput = (e) => { bgm.volume = e.target.value; localStorage.setItem('cyberVolume', e.target.value); };
+
+        function setupAudio(audio) {
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const source = audioCtx.createMediaElementSource(audio);
+                analyser = audioCtx.createAnalyser();
+                source.connect(analyser);
+                analyser.connect(audioCtx.destination);
+                analyser.fftSize = 128; 
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+            } catch(e) { console.warn("Audio Context blocked", e); }
+        }
+
+        // --- 4. CHARACTER SELECTION ---
+        const spawnHero = (type) => {
+            document.getElementById('player-select').style.display = 'none';
+            document.getElementById('hud').style.display = 'block';
+            
+            const url = type === 'striker' 
+                ? 'https://raw.githubusercontent.com/mrdoob/three.js/master/examples/models/gltf/Soldier.glb'
+                : 'https://raw.githubusercontent.com/mrdoob/three.js/master/examples/models/gltf/RobotExpressive/RobotExpressive.glb';
+
+            new GLTFLoader().load(url, (gltf) => {
+                playerModel = gltf.scene;
+                // ✅ Scale Fix: Striker 3.5, Cyborg 0.8
+                const sc = type === 'striker' ? 3.5 : 0.8; 
+                playerModel.scale.set(sc, sc, sc);
+                playerModel.rotation.y = (type === 'striker') ? 0 : Math.PI; 
+                scene.add(playerModel);
+
+                animeMixer = new THREE.AnimationMixer(playerModel);
+                const runClip = THREE.AnimationClip.findByName(gltf.animations, (type === 'striker' ? 'Run' : 'Running'));
+                if(runClip) animeMixer.clipAction(runClip).play();
+
+                const shootClip = THREE.AnimationClip.findByName(gltf.animations, (type === 'striker' ? 'Shoot' : 'Wave'));
+                if(shootClip) {
+                    shootAction = animeMixer.clipAction(shootClip);
+                    shootAction.setLoop(THREE.LoopOnce);
+                }
+
+                isPaused = false;
+                initControls();
+                animate();
+                setInterval(() => { if(!isPaused && !isGameOver) spawnItems(); }, 1200);
+            });
+        };
+
+        document.getElementById('btn-init').onclick = () => {
+            document.getElementById('screen-overlay').style.display = 'none';
+            document.getElementById('player-select').style.display = 'flex';
+            bgm.play().catch(() => {});
+            setupAudio(bgm);
+        };
+        document.getElementById('sel-striker').onclick = () => spawnHero('striker');
+        document.getElementById('sel-cyborg').onclick = () => spawnHero('cyborg');
+
+        // --- 5. CONTROLS (THE BUG FIX) ---
+        function initControls() {
+            // ลบ listener เก่าออกก่อนป้องกันซ้ำ
+            window.onkeydown = null; 
+            window.addEventListener('keydown', (e) => {
+                if (isGameOver || isPaused || !playerModel) return;
+                
+                const key = e.key.toLowerCase();
+                
+                // MOVE
+                if (key === 'a' || e.key === 'ArrowLeft') {
+                    if (currentLane > 0) currentLane--;
+                }
+                if (key === 'd' || e.key === 'ArrowRight') {
+                    if (currentLane < 2) currentLane++;
+                }
+                
+                // JUMP (Space หรือ ArrowUp เท่านั้น)
+                if ((e.code === 'Space' || e.key === 'ArrowUp') && !isJumping) {
+                    isJumping = true;
+                    velocityY = 0.45;
+                }
+                
+                // ACTION
+                if (key === 's') fire();
+                if (key === 'w' && !shieldCooldown) activateShield();
+                if (e.code === 'ShiftLeft') activateSlowMo();
+            });
+        }
+
+        function fire() {
+            if(overheat >= 100 || !playerModel) return;
+            overheat += 20;
+            if(shootAction) shootAction.reset().play();
+            const b = new THREE.Mesh(new THREE.SphereGeometry(0.5), new THREE.MeshStandardMaterial({color: 0xff0066, emissive: 0xff0066}));
+            b.position.set(playerModel.position.x, playerModel.position.y + 2, playerModel.position.z);
+            scene.add(b);
+            projectiles.push(b);
+        }
+
+        function activateShield() {
+            if(!playerModel) return;
+            isShieldActive = true; shieldCooldown = true; shieldEnergy = 100;
+            shieldMesh = new THREE.Mesh(
+                new THREE.SphereGeometry(2.5, 16, 16),
+                new THREE.MeshBasicMaterial({ color: 0x00f2ff, transparent: true, opacity: 0.3, wireframe: true })
+            );
+            playerModel.add(shieldMesh);
+            setTimeout(() => { 
+                isShieldActive = false; 
+                if(playerModel && shieldMesh) playerModel.remove(shieldMesh); 
+                startRecharge();
+            }, 4000);
+        }
+
+        function activateSlowMo() {
+            timeScale = 0.4;
+            setTimeout(() => { timeScale = 1.0; }, 3000);
+        }
+
+        function startRecharge() {
+            shieldEnergy = 0;
+            const timer = setInterval(() => {
+                shieldEnergy += 2;
+                const fill = document.getElementById('shield-fill');
+                if(fill) fill.style.width = shieldEnergy + '%';
+                if(shieldEnergy >= 100) { clearInterval(timer); shieldCooldown = false; }
+            }, 100);
+        }
+
+        // --- 6. MAIN LOOP & BEAT SYNC ---
+        function animate() {
+            if (isGameOver) return;
+            requestAnimationFrame(animate);
+            if (isPaused || !playerModel) return;
+
+            const delta = clock.getDelta() * timeScale;
+            if (animeMixer) animeMixer.update(delta);
+
+            // ✅ BEAT SYNC (Visual Effect)
+            if (analyser && dataArray) {
+                analyser.getByteFrequencyData(dataArray);
+                // ดึงเบส (Low frequencies)
+                const bass = (dataArray[1] + dataArray[2] + dataArray[3]) / 3;
+                neonLight.intensity = 2 + (bass / 10);
+                
+                // เปลี่ยนสีหมอกตามเบส (วาบเป็นชมพู)
+                if(bass > 200) scene.fog.color.setHex(0xff0066);
+                else scene.fog.color.setHex(0x020205);
+            }
+
+            if (isJumping) {
+                playerModel.position.y += velocityY;
+                velocityY += gravity;
+                if (playerModel.position.y <= 0) { playerModel.position.y = 0; isJumping = false; }
+            }
+
+            playerModel.position.x = THREE.MathUtils.lerp(playerModel.position.x, LANES[currentLane], 0.12);
+            camera.lookAt(playerModel.position.x, 3, playerModel.position.z - 10);
+
+            if(overheat > 0) overheat -= coolRate;
+            const ohFill = document.getElementById('overheat-fill');
+            if(ohFill) ohFill.style.width = overheat + '%';
+
+            updateLogic();
+            renderer.render(scene, camera);
+        }
+
+        function updateLogic() {
+            score += 1;
+            const scoreDisp = document.getElementById('score-val');
+            if(scoreDisp) scoreDisp.innerText = Math.floor(score/10);
+            
+            obstacles.forEach((o, i) => {
+                o.position.z += gameSpeed * timeScale;
+                if (playerModel && playerModel.position.distanceTo(o.position) < 3.5) {
+                    if(isShieldActive) { scene.remove(o); obstacles.splice(i, 1); }
+                    else { crush(); }
+                }
+                if(o.position.z > 25) { scene.remove(o); obstacles.splice(i, 1); }
+            });
+
+            coins.forEach((c, i) => {
+                c.position.z += gameSpeed * timeScale;
+                if (playerModel && playerModel.position.distanceTo(c.position) < 3) {
+                    scene.remove(c); coins.splice(i, 1);
+                    score += 1000;
+                }
+            });
+
+            projectiles.forEach((p, i) => {
+                p.position.z -= 1.8 * timeScale;
+                if (bossMode && bossModel && p.position.distanceTo(bossModel.position) < 5) {
+                    scene.remove(p); projectiles.splice(i, 1);
+                    bossHealth -= 10;
+                    if(bossHealth <= 0) { scene.remove(bossModel); bossMode = false; score += 5000; }
+                }
+                if(p.position.z < -100) { scene.remove(p); projectiles.splice(i, 1); }
+            });
+
+            if (score > level * 15000) {
+                level++;
+                const lvlDisp = document.getElementById('lvl-val');
+                if(lvlDisp) lvlDisp.innerText = level;
+                gameSpeed += 0.02; // ความเร็วเพิ่มขึ้นน้อยลงตามสั่ง
+                isPaused = true;
+                if (level % 5 === 0) spawnBoss();
+                showSkillMenu();
+            }
+        }
+
+        function showSkillMenu() {
+            const list = document.getElementById('skill-list');
+            list.innerHTML = `
+                <div class="skill-card" onclick="resume()">⚡ SPEED BOOST<p>เพิ่มความเร็วพื้นฐาน</p></div>
+                <div class="skill-card" onclick="resume()">❄️ COOLING UNIT<p>ลดความร้อนปืนไวขึ้น</p></div>
+                <div class="skill-card" onclick="resume()">🌀 TIME SHIFT<p>เพิ่มระยะเวลา Slow-mo</p></div>
+            `;
+            document.getElementById('skill-menu').style.display = 'flex';
+        }
+
+        window.resume = () => {
+            document.getElementById('skill-menu').style.display = 'none';
+            let count = 3;
+            const cd = document.getElementById('countdown-overlay');
+            cd.style.display = 'flex'; cd.innerText = count;
+            const timer = setInterval(() => {
+                count--;
+                if(count > 0) cd.innerText = count;
+                else {
+                    clearInterval(timer);
+                    cd.style.display = 'none';
+                    isPaused = false;
+                    animate();
+                }
+            }, 1000);
+        };
+
+        function spawnItems() {
+            const lane = LANES[Math.floor(Math.random() * 3)];
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(3.5, 3.5, 3.5), new THREE.MeshStandardMaterial({color: 0xbc13fe}));
+            mesh.position.set(lane, 1.5, -100);
+            scene.add(mesh); obstacles.push(mesh);
+        }
+
+        function spawnBoss() {
+            bossMode = true; bossHealth = 100;
+            bossModel = new THREE.Mesh(new THREE.TorusKnotGeometry(4, 1, 100, 16), new THREE.MeshStandardMaterial({color: 0xff0066, emissive: 0x330000}));
+            bossModel.position.set(0, 5, -60); scene.add(bossModel);
+        }
+
+        function crush() {
+            isGameOver = true;
+            document.getElementById('final-score').innerText = document.getElementById('score-val').innerText;
+            document.getElementById('game-over-screen').style.display = 'flex';
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
